@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import type { Bot, Context } from "grammy";
 import type { PluginCommandContext } from "openclaw/plugin-sdk/channel-core";
+import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { normalizeTelegramApiRoot } from "./api-root.js";
 
 type TelegramMessage = NonNullable<Context["message"]>;
 type PluginCommandAttachment = NonNullable<PluginCommandContext["attachments"]>[number];
@@ -13,6 +15,24 @@ export type PluginCommandInboundMedia = {
   replyTo: PluginCommandReplyTo | null;
   structured: string;
 };
+
+/** The absolute path when it sits inside one of the roots (lexical check, like delivery.resolve-media.ts), else null. */
+export function resolveTrustedLocalFile(
+  filePath: string,
+  roots: readonly string[] | undefined,
+): string | null {
+  if (!path.isAbsolute(filePath)) {
+    return null;
+  }
+  const normalized = path.normalize(filePath);
+  for (const root of roots ?? []) {
+    const rel = path.relative(root, normalized);
+    if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+      return normalized;
+    }
+  }
+  return null;
+}
 
 const inboundMediaDir = () => path.join(os.homedir(), ".openclaw", "media", "inbound");
 
@@ -26,6 +46,10 @@ export async function collectPluginCommandInboundMedia(params: {
   /** Every part of the Telegram album `msg` belongs to (fork-local: album support); `msg` alone when unset. */
   albumMessages?: TelegramMessage[];
   warn?: (message: string) => void;
+  /** Fork-local (big-files): the Bot API root the bot uses (self-hosted server or the cloud). */
+  apiRoot?: string;
+  /** Fork-local (big-files): absolute file_path values inside these roots are read from disk, not downloaded. */
+  trustedLocalFileRoots?: readonly string[];
 }): Promise<PluginCommandInboundMedia> {
   const { bot, msg } = params;
   const attachments: PluginCommandAttachment[] = [];
@@ -41,20 +65,46 @@ export async function collectPluginCommandInboundMedia(params: {
       if (!file?.file_path) {
         return;
       }
-      const resp = await fetch(`https://api.telegram.org/file/bot${bot.token}/${file.file_path}`);
-      if (!resp.ok) {
-        return;
-      }
-      const buf = Buffer.from(await resp.arrayBuffer());
       const dir = inboundMediaDir();
       await fs.mkdir(dir, { recursive: true });
       const ext = file.file_path.match(/\.[A-Za-z0-9]+$/)?.[0] ?? "";
       const name = `${Date.now()}-${fileId.slice(-8)}${ext}`;
       const filePath = path.join(dir, name);
-      await fs.writeFile(filePath, buf);
+      if (path.isAbsolute(file.file_path)) {
+        // A self-hosted Bot API server in --local mode returns where the file sits on this machine. Copy it
+        // (streamed, never buffered) only from inside a trusted root; anything else is reported, not read.
+        const local = resolveTrustedLocalFile(file.file_path, params.trustedLocalFileRoots);
+        // Check again after symlinks: a link inside a root must not reach a file outside every root.
+        // A missing file throws here and is reported as unavailable by the catch below.
+        const real = local ? await fs.realpath(local) : null;
+        const realRoots = await Promise.all(
+          (params.trustedLocalFileRoots ?? []).map((r) => fs.realpath(r).catch(() => r)),
+        );
+        if (!local || !real || !resolveTrustedLocalFile(real, realRoots)) {
+          params.warn?.(
+            `attachment ${originalName || fileId} is outside trustedLocalFileRoots; not read`,
+          );
+          return;
+        }
+        await fs.copyFile(real, filePath);
+      } else {
+        const root = normalizeTelegramApiRoot(params.apiRoot);
+        const resp = await fetch(`${root}/file/bot${bot.token}/${file.file_path}`);
+        if (!resp.ok) {
+          params.warn?.(
+            `attachment ${originalName || fileId} unavailable: download returned ${resp.status}`,
+          );
+          return;
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        await fs.writeFile(filePath, buf);
+      }
       attachments.push({ path: filePath, mime, originalName: originalName || name, fromReply });
-    } catch {
-      // One failed download shouldn't drop the rest.
+    } catch (err) {
+      // One failed download shouldn't drop the rest, but say which one went missing.
+      params.warn?.(
+        `attachment ${originalName || fileId} unavailable: ${formatErrorMessage(err).replaceAll(bot.token, "<token>").replaceAll(encodeURIComponent(bot.token), "<token>")}`,
+      );
     }
   };
 

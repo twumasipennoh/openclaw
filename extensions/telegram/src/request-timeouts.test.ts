@@ -1,6 +1,10 @@
 // Telegram tests cover request timeouts plugin behavior.
 import { describe, expect, it } from "vitest";
-import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import { isSelfHostedTelegramUrl } from "./client-fetch.js";
+import {
+  resolveTelegramRequestTimeoutMs,
+  TELEGRAM_SELF_HOSTED_GETFILE_TIMEOUT_MS,
+} from "./request-timeouts.js";
 
 const MIB = 1024 * 1024;
 
@@ -26,5 +30,30 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(resolveTelegramRequestTimeoutMs("getupdates", undefined, 100 * MIB)).toBe(45_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, Number.NaN)).toBe(30_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, -1)).toBe(30_000);
+  });
+});
+
+describe("self-hosted Bot API server getFile timeout (fork-local, big-files)", () => {
+  it("cloud getFile keeps 30 s; a self-hosted server gets 600 s", () => {
+    expect(resolveTelegramRequestTimeoutMs("getfile")).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("getfile", undefined, undefined, true)).toBe(
+      TELEGRAM_SELF_HOSTED_GETFILE_TIMEOUT_MS,
+    );
+    expect(TELEGRAM_SELF_HOSTED_GETFILE_TIMEOUT_MS).toBe(600_000);
+  });
+  it("other methods on a self-hosted server are unchanged", () => {
+    expect(resolveTelegramRequestTimeoutMs("sendmessage", undefined, undefined, true)).toBe(
+      resolveTelegramRequestTimeoutMs("sendmessage"),
+    );
+  });
+  it("a larger configured timeoutSeconds still wins", () => {
+    expect(resolveTelegramRequestTimeoutMs("getfile", 900, undefined, true)).toBe(900_000);
+  });
+  it("detects self-hosted URLs", () => {
+    expect(isSelfHostedTelegramUrl("http://127.0.0.1:8081/botX/getFile")).toBe(true);
+    expect(isSelfHostedTelegramUrl("https://api.telegram.org/botX/getFile")).toBe(false);
+    expect(isSelfHostedTelegramUrl(new URL("http://127.0.0.1:8081/botX/getFile"))).toBe(true);
+    expect(isSelfHostedTelegramUrl({ url: "https://api.telegram.org/botX/getMe" })).toBe(false);
+    expect(isSelfHostedTelegramUrl(undefined)).toBe(false);
   });
 });

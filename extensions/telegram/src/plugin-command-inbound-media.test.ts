@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectPluginCommandInboundMedia,
   formatStructuredShares,
+  resolveTrustedLocalFile,
 } from "./plugin-command-inbound-media.js";
 
 const message = (fields: Partial<Message>): Message =>
@@ -208,5 +209,159 @@ describe("collectPluginCommandInboundMedia", () => {
       mime: "application/x-tgsticker",
       originalName: "sticker-cats-x",
     });
+  });
+});
+
+describe("self-hosted Bot API server files (fork-local, big-files)", () => {
+  let home: string;
+  let root: string;
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), "inbound-local-"));
+    root = path.join(home, "tba");
+    await fs.mkdir(path.join(root, "111:tok", "videos"), { recursive: true });
+    vi.spyOn(os, "homedir").mockReturnValue(home);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Uint8Array([9]))),
+    );
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const botWith = (filePath: string) =>
+    ({
+      token: "111:tok",
+      api: { getFile: vi.fn(async () => ({ file_path: filePath })) },
+    }) as unknown as Bot;
+  const video = message({
+    caption: "/claude describe",
+    video: {
+      file_id: "v1",
+      file_unique_id: "v",
+      width: 1,
+      height: 1,
+      duration: 1,
+      mime_type: "video/mp4",
+    },
+  });
+
+  it("[S3|H] an in-root absolute path is copied from disk, no download", async () => {
+    const src = path.join(root, "111:tok", "videos", "file_0.mp4");
+    await fs.writeFile(src, "VIDEO");
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith(src),
+      msg: video,
+      trustedLocalFileRoots: [root],
+      apiRoot: "http://127.0.0.1:8081",
+    });
+    expect(out.attachments).toHaveLength(1);
+    expect(
+      out.attachments[0].path.startsWith(path.join(home, ".openclaw", "media", "inbound")),
+    ).toBe(true);
+    expect(await fs.readFile(out.attachments[0].path, "utf8")).toBe("VIDEO");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("[S3|U] an absolute path outside the roots, or escaping with .., is refused and reported", async () => {
+    const warn = vi.fn();
+    for (const p of ["/etc/passwd", path.join(root, "..", "secret.txt")]) {
+      const out = await collectPluginCommandInboundMedia({
+        bot: botWith(p),
+        msg: video,
+        trustedLocalFileRoots: [root],
+        warn,
+      });
+      expect(out.attachments).toEqual([]);
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("[S3|U] a symlink inside a root that points outside every root is refused", async () => {
+    const outside = path.join(home, "secret.txt");
+    await fs.writeFile(outside, "S");
+    const link = path.join(root, "111:tok", "videos", "link.mp4");
+    await fs.symlink(outside, link);
+    const warn = vi.fn();
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith(link),
+      msg: video,
+      trustedLocalFileRoots: [root],
+      warn,
+    });
+    expect(out.attachments).toEqual([]);
+    expect(warn.mock.calls[0][0]).toMatch(/outside trustedLocalFileRoots/);
+  });
+
+  it("[S3|U] an in-root file deleted before the copy → reported missing, not silently dropped", async () => {
+    const warn = vi.fn();
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith(path.join(root, "111:tok", "videos", "gone.mp4")),
+      msg: video,
+      trustedLocalFileRoots: [root],
+      warn,
+    });
+    expect(out.attachments).toEqual([]);
+    expect(warn.mock.calls[0][0]).toMatch(/unavailable/);
+  });
+
+  it("[S3|U] a failed download never puts the bot token in the warning", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("fetch failed for http://x/file/bot111:tok/videos/a.mp4");
+      }),
+    );
+    const warn = vi.fn();
+    await collectPluginCommandInboundMedia({ bot: botWith("videos/a.mp4"), msg: video, warn });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).not.toContain("111:tok");
+  });
+
+  it("[S3|E] no roots configured (the laptop) and a relative path → today's download from the configured root", async () => {
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith("videos/file_1.mp4"),
+      msg: video,
+    });
+    expect(out.attachments).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      "https://api.telegram.org/file/bot111:tok/videos/file_1.mp4",
+    );
+  });
+
+  it("[S3|H] a relative path with a self-hosted apiRoot downloads from that root, not the cloud", async () => {
+    await collectPluginCommandInboundMedia({
+      bot: botWith("videos/x.mp4"),
+      msg: video,
+      apiRoot: "http://127.0.0.1:8081/",
+    });
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      "http://127.0.0.1:8081/file/bot111:tok/videos/x.mp4",
+    );
+  });
+
+  it("[S3|U] a relative download that fails is reported, not dropped silently", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("nope", { status: 404 })),
+    );
+    const warn = vi.fn();
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith("videos/a.mp4"),
+      msg: video,
+      warn,
+    });
+    expect(out.attachments).toEqual([]);
+    expect(warn.mock.calls[0][0]).toMatch(/unavailable: download returned 404/);
+  });
+
+  it("resolveTrustedLocalFile is lexical and rejects the root itself", () => {
+    expect(resolveTrustedLocalFile("/a/b/c.mp4", ["/a/b"])).toBe("/a/b/c.mp4");
+    expect(resolveTrustedLocalFile("/a/b", ["/a/b"])).toBeNull();
+    expect(resolveTrustedLocalFile("/a/bc/x", ["/a/b"])).toBeNull();
+    expect(resolveTrustedLocalFile("rel/x", ["/a/b"])).toBeNull();
+    expect(resolveTrustedLocalFile("/a/x", undefined)).toBeNull();
   });
 });

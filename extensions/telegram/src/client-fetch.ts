@@ -54,6 +54,24 @@ const TELEGRAM_TIMEOUT_FALLBACK_METHODS = new Set([
   "setwebhook",
 ]);
 
+/** True when the request goes to a self-hosted Bot API server rather than api.telegram.org (fork-local, big-files). */
+export function isSelfHostedTelegramUrl(input: unknown): boolean {
+  const raw =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : (input as { url?: unknown })?.url;
+  if (typeof raw !== "string") {
+    return false;
+  }
+  try {
+    return new URL(raw).hostname !== "api.telegram.org";
+  } catch {
+    return false;
+  }
+}
+
 export function createTelegramClientFetch(params: {
   fetchImpl: TelegramClientFetch;
   timeoutSeconds?: unknown;
@@ -72,6 +90,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      isSelfHostedTelegramUrl(input),
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal
