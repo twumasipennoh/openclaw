@@ -91,6 +91,9 @@ export async function collectPluginCommandInboundMedia(params: {
         const root = normalizeTelegramApiRoot(params.apiRoot);
         const resp = await fetch(`${root}/file/bot${bot.token}/${file.file_path}`);
         if (!resp.ok) {
+          params.warn?.(
+            `attachment ${originalName || fileId} unavailable: download returned ${resp.status}`,
+          );
           return;
         }
         const buf = Buffer.from(await resp.arrayBuffer());
@@ -100,7 +103,7 @@ export async function collectPluginCommandInboundMedia(params: {
     } catch (err) {
       // One failed download shouldn't drop the rest, but say which one went missing.
       params.warn?.(
-        `attachment ${originalName || fileId} unavailable: ${formatErrorMessage(err).replaceAll(bot.token, "<token>")}`,
+        `attachment ${originalName || fileId} unavailable: ${formatErrorMessage(err).replaceAll(bot.token, "<token>").replaceAll(encodeURIComponent(bot.token), "<token>")}`,
       );
     }
   };

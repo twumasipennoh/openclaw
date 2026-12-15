@@ -342,6 +342,21 @@ describe("self-hosted Bot API server files (fork-local, big-files)", () => {
     );
   });
 
+  it("[S3|U] a relative download that fails is reported, not dropped silently", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("nope", { status: 404 })),
+    );
+    const warn = vi.fn();
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith("videos/a.mp4"),
+      msg: video,
+      warn,
+    });
+    expect(out.attachments).toEqual([]);
+    expect(warn.mock.calls[0][0]).toMatch(/unavailable: download returned 404/);
+  });
+
   it("resolveTrustedLocalFile is lexical and rejects the root itself", () => {
     expect(resolveTrustedLocalFile("/a/b/c.mp4", ["/a/b"])).toBe("/a/b/c.mp4");
     expect(resolveTrustedLocalFile("/a/b", ["/a/b"])).toBeNull();
