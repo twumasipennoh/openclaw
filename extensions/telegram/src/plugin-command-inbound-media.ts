@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Bot, Context } from "grammy";
 import type { PluginCommandContext } from "openclaw/plugin-sdk/channel-core";
+import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 
 type TelegramMessage = NonNullable<Context["message"]>;
@@ -93,7 +94,7 @@ export async function collectPluginCommandInboundMedia(params: {
     } catch (err) {
       // One failed download shouldn't drop the rest, but say which one went missing.
       params.warn?.(
-        `attachment ${originalName || fileId} unavailable: ${(err as Error)?.message ?? err}`,
+        `attachment ${originalName || fileId} unavailable: ${formatErrorMessage(err).replaceAll(bot.token, "<token>")}`,
       );
     }
   };

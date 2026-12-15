@@ -291,6 +291,19 @@ describe("self-hosted Bot API server files (fork-local, big-files)", () => {
     expect(warn.mock.calls[0][0]).toMatch(/unavailable/);
   });
 
+  it("[S3|U] a failed download never puts the bot token in the warning", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("fetch failed for http://x/file/bot111:tok/videos/a.mp4");
+      }),
+    );
+    const warn = vi.fn();
+    await collectPluginCommandInboundMedia({ bot: botWith("videos/a.mp4"), msg: video, warn });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).not.toContain("111:tok");
+  });
+
   it("[S3|E] no roots configured (the laptop) and a relative path → today's download from the configured root", async () => {
     const out = await collectPluginCommandInboundMedia({
       bot: botWith("videos/file_1.mp4"),
