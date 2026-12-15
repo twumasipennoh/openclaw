@@ -74,13 +74,19 @@ export async function collectPluginCommandInboundMedia(params: {
         // A self-hosted Bot API server in --local mode returns where the file sits on this machine. Copy it
         // (streamed, never buffered) only from inside a trusted root; anything else is reported, not read.
         const local = resolveTrustedLocalFile(file.file_path, params.trustedLocalFileRoots);
-        if (!local) {
+        // Check again after symlinks: a link inside a root must not reach a file outside every root.
+        // A missing file throws here and is reported as unavailable by the catch below.
+        const real = local ? await fs.realpath(local) : null;
+        const realRoots = await Promise.all(
+          (params.trustedLocalFileRoots ?? []).map((r) => fs.realpath(r).catch(() => r)),
+        );
+        if (!local || !real || !resolveTrustedLocalFile(real, realRoots)) {
           params.warn?.(
             `attachment ${originalName || fileId} is outside trustedLocalFileRoots; not read`,
           );
           return;
         }
-        await fs.copyFile(local, filePath);
+        await fs.copyFile(real, filePath);
       } else {
         const root = normalizeTelegramApiRoot(params.apiRoot);
         const resp = await fetch(`${root}/file/bot${bot.token}/${file.file_path}`);

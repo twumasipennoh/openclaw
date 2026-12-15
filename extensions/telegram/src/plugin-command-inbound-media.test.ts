@@ -279,6 +279,22 @@ describe("self-hosted Bot API server files (fork-local, big-files)", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("[S3|U] a symlink inside a root that points outside every root is refused", async () => {
+    const outside = path.join(home, "secret.txt");
+    await fs.writeFile(outside, "S");
+    const link = path.join(root, "111:tok", "videos", "link.mp4");
+    await fs.symlink(outside, link);
+    const warn = vi.fn();
+    const out = await collectPluginCommandInboundMedia({
+      bot: botWith(link),
+      msg: video,
+      trustedLocalFileRoots: [root],
+      warn,
+    });
+    expect(out.attachments).toEqual([]);
+    expect(warn.mock.calls[0][0]).toMatch(/outside trustedLocalFileRoots/);
+  });
+
   it("[S3|U] an in-root file deleted before the copy → reported missing, not silently dropped", async () => {
     const warn = vi.fn();
     const out = await collectPluginCommandInboundMedia({
