@@ -13,6 +13,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import {
@@ -24,8 +25,8 @@ import { buildTelegramRoutingTarget, buildTelegramGroupFrom } from "./bot/helper
 import type { TelegramInlineButtons } from "./button-types.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
-import { loadTelegramSendModule } from "./send-runtime.js";
 import { collectPluginCommandInboundMedia } from "./plugin-command-inbound-media.js";
+import { loadTelegramSendModule } from "./send-runtime.js";
 import { recordSentMessage } from "./sent-message-cache.js";
 import { resolveTelegramReactionEmoji } from "./status-reaction-variants.js";
 
@@ -92,6 +93,15 @@ type TelegramPluginCommandParams = TelegramCommandExecutorParams & {
     turn: Omit<Parameters<TelegramPluginCommandContinuation>[0], "ctx">,
   ) => Promise<void>;
 };
+
+/** Fork-local (big-files): the account's Bot API root and trusted local roots for plugin-command attachments. */
+function pluginCommandMediaRoots(
+  cfg: Parameters<typeof resolveTelegramMediaRuntimeOptions>[0]["cfg"],
+  accountId?: string | null,
+) {
+  const o = resolveTelegramMediaRuntimeOptions({ cfg, accountId, token: "" });
+  return { apiRoot: o.apiRoot, trustedLocalFileRoots: o.trustedLocalFileRoots };
+}
 
 type PluginCommandDispatch = ReturnType<PluginCommandNativeCandidate["prepareDispatch"]>;
 
@@ -216,6 +226,7 @@ export async function runPreparedTelegramPluginCommand(
     msg: dispatch.msg,
     ...(albumMessages ? { albumMessages } : {}),
     warn: (message) => dispatch.runtime.log?.(message),
+    ...pluginCommandMediaRoots(dispatch.runtimeCfg, dispatch.accountId),
   });
   const result = await pluginCommandDispatch.execute({
     senderId: dispatch.senderId,

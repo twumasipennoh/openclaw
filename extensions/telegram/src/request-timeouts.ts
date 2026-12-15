@@ -69,16 +69,24 @@ function resolveTelegramUploadTimeoutMs(uploadBytes: number | undefined): number
   return Math.min(transferMs + TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS, TELEGRAM_UPLOAD_MAX_TIMEOUT_MS);
 }
 
+// A self-hosted Bot API server in --local mode answers getFile only after it has downloaded the whole file from
+// Telegram, so a 400-500 MB video can take minutes. Fork-local (big-files).
+export const TELEGRAM_SELF_HOSTED_GETFILE_TIMEOUT_MS = 600_000;
+
 export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  selfHosted = false,
 ): number | undefined {
   if (!method) {
     return undefined;
   }
   if (method === "getupdates") {
     return TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates;
+  }
+  if (method === "getfile" && selfHosted) {
+    return resolveConfiguredTimeoutMs(timeoutSeconds, TELEGRAM_SELF_HOSTED_GETFILE_TIMEOUT_MS);
   }
   const baseTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
